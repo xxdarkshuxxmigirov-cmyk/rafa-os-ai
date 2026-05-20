@@ -205,6 +205,17 @@ app.post("/api/chat", async (req, res) => {
   }
 });
 
+// כאן הקוד הארוך של JustLearn
+const JUSTLEARN_GROUP_ID = 99002064;
+
+// כל הפונקציות של JustLearn
+// app.get("/api/justlearn/games", ...)
+
+// ואז רק בסוף:
+app.listen(PORT, () => {
+  console.log(`Rafa OS AI Proxy is running on port ${PORT}`);
+});
+
 app.listen(PORT, () => {
   console.log(`Rafa OS AI Proxy is running on port ${PORT}`);
 });
