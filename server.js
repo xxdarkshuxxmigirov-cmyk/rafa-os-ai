@@ -215,7 +215,3 @@ const JUSTLEARN_GROUP_ID = 99002064;
 app.listen(PORT, () => {
   console.log(`Rafa OS AI Proxy is running on port ${PORT}`);
 });
-
-app.listen(PORT, () => {
-  console.log(`Rafa OS AI Proxy is running on port ${PORT}`);
-});
