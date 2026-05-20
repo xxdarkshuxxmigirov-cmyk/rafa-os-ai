@@ -9,6 +9,8 @@ const OPENAI_MODEL = process.env.OPENAI_MODEL || "gpt-5.5";
 const ENABLE_WEB_SEARCH = String(process.env.ENABLE_WEB_SEARCH || "false").toLowerCase() === "true";
 const PORT = process.env.PORT || 3000;
 
+const JUSTLEARN_GROUP_ID = 99002064;
+
 const rateLimitMemory = new Map();
 
 function checkRateLimit(userId) {
@@ -77,12 +79,203 @@ function extractOutputText(data) {
   return parts.join("\n").trim();
 }
 
+function checkRobloxSecret(req, res) {
+  if (!ROBLOX_SHARED_SECRET) {
+    res.status(500).json({
+      ok: false,
+      error: "ROBLOX_SHARED_SECRET is missing in Render Environment Variables."
+    });
+    return false;
+  }
+
+  const secret = req.header("x-roblox-secret");
+
+  if (secret !== ROBLOX_SHARED_SECRET) {
+    res.status(401).json({
+      ok: false,
+      error: "Unauthorized request. ROBLOX_SHARED_SECRET does not match."
+    });
+    return false;
+  }
+
+  return true;
+}
+
+async function getJson(url) {
+  const response = await fetch(url, {
+    method: "GET",
+    headers: {
+      "User-Agent": "RafaOS-JustLearn/1.0"
+    }
+  });
+
+  const data = await response.json().catch(() => ({}));
+
+  if (!response.ok) {
+    throw new Error(
+      data?.errors?.[0]?.message ||
+      data?.error ||
+      `Request failed with status ${response.status}`
+    );
+  }
+
+  return data;
+}
+
+function normalizeGroupGame(item) {
+  const universeId = Number(item.id || item.universeId || item.universeID || 0);
+
+  const rootPlaceId = Number(
+    item.rootPlaceId ||
+    item.rootPlaceID ||
+    item.rootPlace?.id ||
+    item.rootPlace?.placeId ||
+    item.placeId ||
+    0
+  );
+
+  return {
+    universeId,
+    rootPlaceId,
+    name: String(item.name || item.Name || "Untitled Study World"),
+    description: String(item.description || ""),
+    creatorName: item.creator?.name || item.creatorName || "JustLearn",
+    visits: Number(item.placeVisits || item.visits || 0),
+    playing: Number(item.playing || 0),
+    updated: item.updated || item.updatedAt || null,
+    icon: ""
+  };
+}
+
+async function getGameDetailsByUniverseIds(games) {
+  const ids = games
+    .map((game) => game.universeId)
+    .filter((id) => id && id > 0);
+
+  if (ids.length === 0) return games;
+
+  const detailsByUniverse = new Map();
+
+  for (let i = 0; i < ids.length; i += 50) {
+    const chunk = ids.slice(i, i + 50);
+    const url = `https://games.roblox.com/v1/games?universeIds=${chunk.join(",")}`;
+    const data = await getJson(url);
+
+    for (const item of data.data || []) {
+      detailsByUniverse.set(Number(item.id), item);
+    }
+  }
+
+  for (const game of games) {
+    const details = detailsByUniverse.get(Number(game.universeId));
+
+    if (details) {
+      game.name = details.name || game.name;
+      game.description = details.description || game.description;
+      game.rootPlaceId = Number(details.rootPlaceId || game.rootPlaceId || 0);
+      game.visits = Number(details.visits || game.visits || 0);
+      game.playing = Number(details.playing || game.playing || 0);
+      game.updated = details.updated || game.updated;
+    }
+  }
+
+  return games;
+}
+
+async function addGameIcons(games) {
+  const ids = games
+    .map((game) => game.universeId)
+    .filter((id) => id && id > 0);
+
+  if (ids.length === 0) return games;
+
+  const iconsByUniverse = new Map();
+
+  for (let i = 0; i < ids.length; i += 100) {
+    const chunk = ids.slice(i, i + 100);
+
+    const url =
+      `https://thumbnails.roblox.com/v1/games/icons?universeIds=${chunk.join(",")}` +
+      `&size=150x150&format=Png&isCircular=false`;
+
+    const data = await getJson(url);
+
+    for (const item of data.data || []) {
+      iconsByUniverse.set(Number(item.targetId), item.imageUrl || "");
+    }
+  }
+
+  for (const game of games) {
+    game.icon = iconsByUniverse.get(Number(game.universeId)) || "";
+  }
+
+  return games;
+}
+
+async function fetchGroupGamesWithFilter(accessFilter) {
+  let allGames = [];
+  let cursor = null;
+
+  for (let page = 0; page < 10; page++) {
+    const cursorPart = cursor ? `&cursor=${encodeURIComponent(cursor)}` : "";
+
+    const url =
+      `https://games.roblox.com/v2/groups/${JUSTLEARN_GROUP_ID}/games` +
+      `?accessFilter=${encodeURIComponent(accessFilter)}` +
+      `&limit=100&sortOrder=Asc${cursorPart}`;
+
+    const data = await getJson(url);
+
+    const pageGames = Array.isArray(data.data)
+      ? data.data.map(normalizeGroupGame)
+      : [];
+
+    allGames.push(...pageGames);
+
+    cursor = data.nextPageCursor;
+
+    if (!cursor) break;
+  }
+
+  return allGames;
+}
+
+async function fetchJustLearnGames() {
+  let allGames = [];
+
+  try {
+    allGames = await fetchGroupGamesWithFilter("2");
+  } catch (_firstError) {
+    allGames = await fetchGroupGamesWithFilter("Public");
+  }
+
+  const unique = [];
+  const seen = new Set();
+
+  for (const game of allGames) {
+    const key = game.universeId || game.rootPlaceId;
+
+    if (!key || seen.has(key)) continue;
+
+    seen.add(key);
+    unique.push(game);
+  }
+
+  await getGameDetailsByUniverseIds(unique);
+  await addGameIcons(unique);
+
+  return unique
+    .filter((game) => game.rootPlaceId && game.rootPlaceId > 0)
+    .sort((a, b) => String(a.name).localeCompare(String(b.name)));
+}
+
 app.get("/", (_req, res) => {
   res.json({
     ok: true,
     name: "Rafa OS AI Proxy",
     model: OPENAI_MODEL,
-    webSearch: ENABLE_WEB_SEARCH
+    webSearch: ENABLE_WEB_SEARCH,
+    justLearnGroupId: JUSTLEARN_GROUP_ID
   });
 });
 
@@ -95,21 +288,7 @@ app.post("/api/chat", async (req, res) => {
       });
     }
 
-    if (!ROBLOX_SHARED_SECRET) {
-      return res.status(500).json({
-        ok: false,
-        error: "ROBLOX_SHARED_SECRET is missing in Render Environment Variables."
-      });
-    }
-
-    const secret = req.header("x-roblox-secret");
-
-    if (secret !== ROBLOX_SHARED_SECRET) {
-      return res.status(401).json({
-        ok: false,
-        error: "Unauthorized request. ROBLOX_SHARED_SECRET does not match."
-      });
-    }
+    if (!checkRobloxSecret(req, res)) return;
 
     const userId = String(req.body?.userId || "unknown");
 
@@ -205,13 +384,31 @@ app.post("/api/chat", async (req, res) => {
   }
 });
 
-// כאן הקוד הארוך של JustLearn
-const JUSTLEARN_GROUP_ID = 99002064;
+app.get("/api/justlearn/games", async (req, res) => {
+  try {
+    if (!checkRobloxSecret(req, res)) return;
 
-// כל הפונקציות של JustLearn
-// app.get("/api/justlearn/games", ...)
+    const games = await fetchJustLearnGames();
 
-// ואז רק בסוף:
+    return res.json({
+      ok: true,
+      groupId: JUSTLEARN_GROUP_ID,
+      games,
+      count: games.length,
+      updatedAt: new Date().toISOString()
+    });
+
+  } catch (error) {
+    console.error("JustLearn error:", error);
+
+    return res.status(500).json({
+      ok: false,
+      error: "Could not load JustLearn group games.",
+      details: String(error?.message || error)
+    });
+  }
+});
+
 app.listen(PORT, () => {
   console.log(`Rafa OS AI Proxy is running on port ${PORT}`);
 });
