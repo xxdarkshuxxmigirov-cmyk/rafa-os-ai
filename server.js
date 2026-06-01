@@ -7,8 +7,12 @@ const OPENAI_API_KEY = process.env.OPENAI_API_KEY;
 const ROBLOX_SHARED_SECRET = process.env.ROBLOX_SHARED_SECRET;
 const OPENAI_MODEL = process.env.OPENAI_MODEL || "gpt-5.5";
 const ENABLE_WEB_SEARCH = String(process.env.ENABLE_WEB_SEARCH || "false").toLowerCase() === "true";
-const PORT = process.env.PORT || 3000;
 
+const AI_PROVIDER = String(process.env.AI_PROVIDER || "openai").toLowerCase();
+const OPENROUTER_API_KEY = process.env.OPENROUTER_API_KEY;
+const OPENROUTER_MODEL = process.env.OPENROUTER_MODEL || "openrouter/free";
+
+const PORT = process.env.PORT || 3000;
 const JUSTLEARN_GROUP_ID = 99002064;
 
 const rateLimitMemory = new Map();
@@ -273,7 +277,9 @@ app.get("/", (_req, res) => {
   res.json({
     ok: true,
     name: "Rafa OS AI Proxy",
-    model: OPENAI_MODEL,
+    provider: AI_PROVIDER,
+    openaiModel: OPENAI_MODEL,
+    openrouterModel: OPENROUTER_MODEL,
     webSearch: ENABLE_WEB_SEARCH,
     justLearnGroupId: JUSTLEARN_GROUP_ID
   });
@@ -281,13 +287,6 @@ app.get("/", (_req, res) => {
 
 app.post("/api/chat", async (req, res) => {
   try {
-    if (!OPENAI_API_KEY) {
-      return res.status(500).json({
-        ok: false,
-        error: "OPENAI_API_KEY is missing in Render Environment Variables."
-      });
-    }
-
     if (!checkRobloxSecret(req, res)) return;
 
     const userId = String(req.body?.userId || "unknown");
@@ -308,16 +307,87 @@ app.post("/api/chat", async (req, res) => {
       });
     }
 
+    const systemPrompt =
+      "You are Rafa AI inside Rafael's Roblox OS. " +
+      "Answer in the same language the user writes: Hebrew, English, or Russian. " +
+      "Be helpful, clear, accurate, and practical. " +
+      "Help with studies, math, history, writing, Roblox Studio, Lua code, business administration, productivity, grammar, slang, and life organization. " +
+      "When solving math, show steps. When you are uncertain, say so clearly. " +
+      "Do not invent facts.";
+
+    if (AI_PROVIDER === "openrouter") {
+      if (!OPENROUTER_API_KEY) {
+        return res.status(500).json({
+          ok: false,
+          error: "OPENROUTER_API_KEY is missing in Render Environment Variables."
+        });
+      }
+
+      const openRouterMessages = [
+        {
+          role: "system",
+          content: systemPrompt
+        },
+        ...messages.map((message) => ({
+          role: message.role === "assistant" ? "assistant" : "user",
+          content: message.content
+        }))
+      ];
+
+      const response = await fetch("https://openrouter.ai/api/v1/chat/completions", {
+        method: "POST",
+        headers: {
+          "Authorization": `Bearer ${OPENROUTER_API_KEY}`,
+          "Content-Type": "application/json",
+          "HTTP-Referer": "https://www.roblox.com",
+          "X-OpenRouter-Title": "Rafa OS"
+        },
+        body: JSON.stringify({
+          model: OPENROUTER_MODEL,
+          messages: openRouterMessages,
+          max_tokens: 1200,
+          temperature: 0.7
+        })
+      });
+
+      const data = await response.json().catch(() => ({}));
+
+      if (!response.ok) {
+        return res.status(response.status).json({
+          ok: false,
+          error:
+            data?.error?.message ||
+            data?.error ||
+            `OpenRouter request failed with status ${response.status}`
+        });
+      }
+
+      const answer = data?.choices?.[0]?.message?.content;
+
+      if (!answer) {
+        return res.status(500).json({
+          ok: false,
+          error: "OpenRouter returned an empty answer."
+        });
+      }
+
+      return res.json({
+        ok: true,
+        answer
+      });
+    }
+
+    if (!OPENAI_API_KEY) {
+      return res.status(500).json({
+        ok: false,
+        error: "OPENAI_API_KEY is missing in Render Environment Variables."
+      });
+    }
+
     const input = [
       {
         role: "developer",
-        content:
-          "You are Rafa AI inside Rafael's private Roblox OS. " +
-          "Answer in the same language the user writes: Hebrew or English. " +
-          "Be smart, clear, accurate, and useful. " +
-          "Help with studies, math, history, writing, Roblox Studio, Lua code, business, fitness planning, productivity, grammar, slang, and life organization. " +
-          "When solving math, show steps. When you are uncertain, say so clearly. " +
-          "Do not invent facts. Keep answers practical and easy to understand."
+        content: systemPrompt
       },
       ...messages.map((message) => ({
         role: message.role,
